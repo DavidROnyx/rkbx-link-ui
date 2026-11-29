@@ -14,7 +14,7 @@ app.yes_to_all false
 
 # == Beatkeeper ==
 # Rekordbox version to target
-keeper.rekordbox_version 7.2.2
+keeper.rekordbox_version 7.2.20
 # How often to fetch song position in Hz
 keeper.update_rate 120
 # Every nth update, perform a slow update
@@ -25,7 +25,7 @@ keeper.delay_compensation 0
 # Keep track of non-master decks. Uses more CPU, but ensures SIGNIFICANTLY smoother transitions between decks
 keeper.keep_warm true
 # Number of active decks
-keeper.decks 2
+keeper.decks 4
 
 # == Live Display ==
 # Show periodic status updates with deck info
@@ -46,21 +46,24 @@ osc.enabled true
 osc.source 127.0.0.1:4450
 # Remote address to send to
 osc.destination 127.0.0.1:4460
+#osc.destination 127.0.0.1:4460
 # Time-critical OSC messages will be sent at update_rate/this value.
 # Increasing this saves bandwidth
 # Not all apps can handle 120*n messages per second
 osc.send_every_nth 2
+# Resend the latest master information every N seconds (0 disables it)
+osc.resend_master_every 0
 # Format for phrase output [string, int, float]
-osc.phrase_output_format int
+osc.phrase_output_format string
 # Also send a 0 value to simulate the release of a button for triggers
-osc.trigger_autorelease false
+osc.trigger_autorelease true
 
 # Enable/disable messages to save bandwidth
 # "master" enables messages from the current active deck
 # "n" enables sending of all decks on separate addresses
 # See readme for details
 osc.msg.master/time false
-osc.msg.master/phrase false
+osc.msg.master/phrase true
 
 osc.msg.n/time false
 osc.msg.n/phrase false
@@ -68,8 +71,8 @@ osc.msg.n/phrase false
 # Send the current beat as a fraction of an interval
 # Or send a trigger message every interval
 # Comma separated floats signify the period (0.25=every 16th, 1=every beat). Empty to disable
-osc.msg.master/beat/subdiv 4
-osc.msg.master/beat/trigger
+osc.msg.master/beat/subdiv 1,4
+osc.msg.master/beat/trigger 1
 
 osc.msg.n/beat/subdiv
 osc.msg.n/beat/trigger

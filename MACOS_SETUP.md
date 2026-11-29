@@ -29,31 +29,54 @@ This is a one-time command and will persist after reboots.
 
 ## Scanning Offsets
 
-- Finding BPM is pretty easy, and then the other BPMs are all close by
-  - They share a similar offset structure as the original Windows offsets from 7.2.2
-- Finding position
-  - Use the memory_browser bin to find the sample position based on the BPM address
-    - Move the scrubber around +, -, and 0 a few times and it will be obvious
-    - Sample rate is 44100 so moving half a second will be about 22k samples
-- Finding song title is easy, search string "Title: x" and there's only one result, heap allocated
-  - Load songs onto each deck
-  - Find the addresses for all 4 songs
-  - Generate a pointermap (original)
-  - Change all 4 songs in Rekordbox
-  - Search for the new addresses
-  - Generate a second pointermap (updated)
-  - For each new address (eg track 1)
-    - Run a pointer scan on it, use saved pointermap (updated), compare to (original) with original address
-    - I ran it with static-only OFF but that may not be necessary
-  - Find the ones that are most similar after all 4 scans
-- Finding ANLZ path
-  - Find the ANLZ path by analyzing a song and then using the anlz_paths tool to find the most recently updated file
-  - String search for the .DAT file, grab the address thats on the heap, there should only be 1
-  - Generate pointermap 1
-  - Unload and reload the same song from the same deck
-  - Generate pointermap 2
-  - Pointer scan, static, 3 deep
-  - Compare pointermap 2 against pointermap 1
+### Read-only Float verification
+
+The macOS backend can enumerate readable virtual-memory regions and perform a
+bounded, read-only search for aligned `f32` values. Rekordbox detection is
+available without opening the UI:
+
+```sh
+target/debug/rkbx_link --probe-rekordbox
+```
+
+An explicit development-only float scan can be launched with:
+
+```sh
+target/debug/rkbx_link --scan-f32 128.0 0.01 1000
+```
+
+The arguments are the target value, tolerance and maximum number of results.
+This command never writes to Rekordbox memory. The native assistant uses this
+same Rust primitive as the first narrowing stage before its on-disk pointer scan.
+
+### In-application pointer workflow
+
+The native Setup Assistant and Rust engine reproduce the master-tempo procedure
+documented by `2ndwest/putzbox_link` and Cheat Engine. Cheat Engine itself is
+not required:
+
+1. Search the displayed master tempo as a `Float` from the native assistant.
+2. Change the master tempo or master deck and repeatedly narrow the same scan.
+3. Run the Rust pointer scan with maximum offset `4095`, maximum level `4`, and
+   maximum `16` different offsets per node.
+4. Save the complete pointer list to disk before restarting Rekordbox.
+5. After each restart, rescan the complete file by current master-tempo `Float`
+   value. Each filtered generation is written to a new file.
+6. Prefer short paths with small offsets only after they survive those rescans.
+7. Validate the selected module-relative path against the live Rekordbox value.
+
+The engine writes to a `.partial` file and atomically publishes the pointer list
+only after its `COMPLETE` record. The assistant persists the BPM values,
+pointer-list path, rescan count and selected stable path. It deliberately does
+not create an `offsets-macos` entry
+until the remaining OSC fields have their own documented discovery evidence and
+live validation. No offsets from older Rekordbox versions are used as layout
+evidence for a newer version.
+
+Sources:
+
+- `https://github.com/2ndwest/putzbox_link#updating`
+- `https://www.cheatengine.org/help/pointer-scan.htm`
 
 ## Supporting Programs
 

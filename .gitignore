@@ -1,4 +1,14 @@
 /target
+/macos/.build
+/macos/Assets/AppIcon.iconset
+/dist
+/backups
+/.analysis
+/.tools
+/Icons
+/data/offsets-macos.backup-*
+/data/offsets-macos.sav
+.DS_Store
 /ce
 rkbx_osc.exe
 rkbx_osc.zip

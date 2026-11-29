@@ -3,6 +3,8 @@
 # rkbx_link for Rekordbox 
 Export live and rock-solid timing, phrase and track info to sync live lights and music to your DJ sets in Rekordbox! With support for Ableton Link, OSC, sACN, setlist generation and more. rkbx_link provides highly accurate low-latency data by reading transport position and beatgrid directly from memory. It's Pro DJ Link, but for Rekordbox!
 
+The native macOS calibration workflow is specified in [docs/calibration-wizard.md](docs/calibration-wizard.md).
+
 - **Windows:** With the download of this software you will receive an evaluation license with offsets for Rekordbox 7.2.2. To get support for the latest versions of Rekordbox, [buy a license](https://3gg.se/products/rkbx_link) and get automatic updates! 
 - **MacOS** is community-supported and somewhat experimental. This means the data files are freely available, but they might get fewer updates or break without support.
 
@@ -37,6 +39,28 @@ Download the latest version from [the releases](https://github.com/grufkork/rkbx
 Then run `rkbx_link.exe` to start the program. It will automatically connect to Rekordbox and restart if it fails. During startup all available Rekordbox versions are printed.
 
 Check the end of this document for troubleshooting tips.
+
+### Native macOS application
+
+The `macos` directory contains a native SwiftUI front-end with start/stop controls,
+live logs, a live OSC message table, and a settings editor for the `config` file.
+The generated application bundle includes its own multi-resolution macOS icon.
+
+```sh
+chmod +x macos/build-app.sh
+./macos/build-app.sh
+open "dist/Rkbx Link.app"
+```
+
+If macOS keeps showing a cached icon, force a Launch Services refresh:
+
+```sh
+chmod +x macos/refresh-icon-cache.sh
+./macos/refresh-icon-cache.sh
+```
+
+When run from Swift Package Manager during development, the app automatically uses
+the repository root. Set `RKBX_LINK_HOME` to override that location.
 
 Some other settings you will probably want to tune:
 - `keeper.delay_compensation` to compensate for latency in your audio interface, lights or network. You can use both positive and negative values.
@@ -106,11 +130,14 @@ Whether to enable OSC output.
 - `osc.source <IP address>`
 Local address to bind to. Default is 127.0.0.1:4450
 
-- `osc.destination <IP address>`
-Address to send OSC messages to. Default is 127.0.0.1:4460
+- `osc.destination <IP:port[,IP:port,...]>`
+Address or comma-separated list of addresses to send OSC messages to. Each address can use its own port, e.g. `192.168.1.10:4460,192.168.1.11:4460`. Default is 127.0.0.1:4460.
 
 - `osc.send_every_nth <int>`
 Will throttle messages to only send every update_rate/send_every_nth. While tracking might run at 120Hz, OSC probably only needs to be sent at 60Hz (2) or 30Hz (4), so default of 2 is good.
+
+- `osc.resend_master_every <seconds>`
+Resends the latest master information (BPM, track, time and phrase) at this interval, even if it has not changed. Set to `0` to disable; default is `0`. Beat triggers are not repeated.
 
 - `osc.phrase_output_format <int/string/float>`
 What format to send the phrase as. If int/float, it will map the phrase to an OSC int/float according to the table below. If set to string, it will send the full name of the phrase. See [DeepSymmetry Docs](https://djl-analysis.deepsymmetry.org/rekordbox-export-analysis/anlz.html#song-structure-tag) for more details.

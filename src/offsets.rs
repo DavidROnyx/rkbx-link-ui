@@ -87,6 +87,14 @@ impl RekordboxOffsets {
             }
         }
 
+        // Accept a final entry even when the file does not end with two
+        // explicit empty rows. Generated offset files should not silently
+        // lose their newest Rekordbox version at EOF.
+        if !lines.is_empty() {
+            let offsets = RekordboxOffsets::from_lines(&lines, &logger)?;
+            map.insert(offsets.rbversion.clone(), offsets);
+        }
+
         Ok(map)
     }
 }

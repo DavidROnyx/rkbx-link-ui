@@ -1,6 +1,6 @@
-use std::net::UdpSocket;
-
 use rosc::{encoder::encode, OscMessage, OscPacket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::time::{Duration, Instant};
 
 use crate::{beatkeeper::TrackInfo, config::Config, log::ScopedLogger, utils::PhraseParser};
 
@@ -87,8 +87,21 @@ impl MessageToggles{
     } 
 }
 
+#[derive(Default)]
+struct MasterState {
+    bpm: Option<f32>,
+    original_bpm: Option<f32>,
+    beat: Option<f32>,
+    time: Option<f32>,
+    track: Option<TrackInfo>,
+    phrase: Option<String>,
+    next_phrase: Option<String>,
+    next_phrase_in: Option<i32>,
+}
+
 pub struct Osc {
     socket: UdpSocket,
+    destinations: Vec<SocketAddr>,
     info_sent: bool,
     logger: ScopedLogger,
     message_toggles: MessageToggles,
@@ -96,6 +109,12 @@ pub struct Osc {
     send_period_counter: i32,
     last_beat_master: f32,
     last_beats: Vec<f32>,
+    resend_master_every: Duration,
+    last_master_resend: Instant,
+    master_state: MasterState,
+    /// Emit machine-readable OSC events for the native macOS front-end.
+    /// Kept behind an environment variable so the CLI remains unchanged.
+    gui_events: bool,
 }
 
 
@@ -134,14 +153,60 @@ impl Osc {
                 return;
             }
         };
-        if let Err(e) = self.socket.send(&packet) {
-            self.logger.err(&format!("Failed to send OSC message: {e}"));
-        };
+        for destination in &self.destinations {
+            if let Err(e) = self.socket.send_to(&packet, destination) {
+                self.logger.err(&format!(
+                    "Failed to send OSC message to {destination}: {e}"
+                ));
+            }
+        }
+
+        if self.gui_events {
+            if let OscPacket::Message(message) = &msg {
+                let (value_type, value) = match message.args.first() {
+                    Some(rosc::OscType::Float(value)) => ("float", value.to_string()),
+                    Some(rosc::OscType::Int(value)) => ("int", value.to_string()),
+                    Some(rosc::OscType::String(value)) => ("string", value.clone()),
+                    Some(value) => ("other", format!("{value:?}")),
+                    None => ("none", String::new()),
+                };
+                let value = value.replace(['\t', '\n', '\r'], " ");
+                let destinations = self
+                    .destinations
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!(
+                    "[RKBX_OSC]\t{}\t{}\t{}\t{}",
+                    message.addr, value_type, value, destinations
+                );
+            }
+        }
     }
 }
 
 impl Osc {
     pub fn create(conf: Config, logger: ScopedLogger) -> ModuleCreateOutput {
+        let destination_config =
+            conf.get_or_default("destination", "127.0.0.1:9999".to_string());
+        let mut destinations = Vec::new();
+        for destination in destination_config.split(',').map(str::trim) {
+            match destination.to_socket_addrs() {
+                Ok(addresses) => destinations.extend(addresses),
+                Err(e) => {
+                    logger.err(&format!(
+                        "Failed to resolve OSC destination '{destination}': {e}"
+                    ));
+                    return Err(());
+                }
+            }
+        }
+        if destinations.is_empty() {
+            logger.err("No valid OSC destinations configured");
+            return Err(());
+        }
+
         let socket =
             match UdpSocket::bind(conf.get_or_default("source", "127.0.0.1:8888".to_string())) {
                 Ok(socket) => socket,
@@ -151,22 +216,9 @@ impl Osc {
                 }
             };
 
-        if let Err(e) =
-            socket.connect(conf.get_or_default("destination", "127.0.0.1:9999".to_string()))
-        {
-            logger.err(&format!("Failed to open connection to receiver: {e}"));
-            return Err(());
-        }
-        // Try to connect to destination, but don't fail if receiver isn't ready yet
-        // UDP doesn't require an established connection to send
-        let destination = conf.get_or_default("destination", "127.0.0.1:9999".to_string());
-        if let Err(e) = socket.connect(&destination) {
-            logger.warn(&format!("Could not open UDP socket to OSC receiver at {}: {}", destination, e));
-            logger.info("OSC will continue attempting to send messages");
-        }
-
         Ok(Box::new(Osc {
             socket,
+            destinations,
             info_sent: false,
             logger: logger.clone(),
             message_toggles: MessageToggles::new(&conf, logger),
@@ -174,6 +226,10 @@ impl Osc {
             send_period_counter: 0,
             last_beat_master: 0.0,
             last_beats: vec![0.0; 4],
+            resend_master_every: Duration::from_secs(conf.get_or_default("resend_master_every", 0)),
+            last_master_resend: Instant::now(),
+            master_state: MasterState::default(),
+            gui_events: std::env::var_os("RKBX_GUI_EVENTS").is_some(),
         }))
     }
 }
@@ -185,6 +241,7 @@ impl OutputModule for Osc {
     }
 
     fn bpm_changed_master(&mut self, bpm: f32) {
+        self.master_state.bpm = Some(bpm);
         self.send_float("/master/bpm/current", bpm);
     }
 
@@ -193,6 +250,7 @@ impl OutputModule for Osc {
     }
 
     fn original_bpm_changed_master(&mut self, bpm: f32) {
+        self.master_state.original_bpm = Some(bpm);
         self.send_float("/master/bpm/original", bpm);
     }
 
@@ -201,6 +259,7 @@ impl OutputModule for Osc {
     }
 
     fn beat_update_master(&mut self, beat: f32) {
+        self.master_state.beat = Some(beat);
         if self.send_period_counter != 0 {
             return;
         }
@@ -223,6 +282,7 @@ impl OutputModule for Osc {
 
 
     fn time_update_master(&mut self, time: f32) {
+        self.master_state.time = Some(time);
         if self.send_period_counter != 0 {
             return;
         }
@@ -268,6 +328,7 @@ impl OutputModule for Osc {
     }
 
     fn track_changed_master(&mut self, track: &TrackInfo) {
+        self.master_state.track = Some(track.clone());
         self.send_string("/master/track/title", &track.title);
         self.send_string("/master/track/artist", &track.artist);
         self.send_string("/master/track/album", &track.album);
@@ -277,36 +338,81 @@ impl OutputModule for Osc {
         if !self.info_sent {
             self.info_sent = true;
 
-            let target_addr = if let Ok(addr) = self.socket.peer_addr() {
-                addr.to_string()
-            } else {
-                "No target!!".to_string()
-            };
-
             let source_addr = if let Ok(addr) = self.socket.local_addr() {
                 addr.to_string()
             } else {
                 "No source!!".to_string()
             };
-            self.logger
-                .info(&format!("Sending {source_addr} -> {target_addr}"));
+            let targets = self
+                .destinations
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.logger.info(&format!("Sending {source_addr} -> {targets}"));
+        }
+
+        if self.resend_master_every.is_zero()
+            || self.last_master_resend.elapsed() < self.resend_master_every
+        {
+            return;
+        }
+        self.last_master_resend = Instant::now();
+
+        if let Some(bpm) = self.master_state.bpm {
+            self.send_float("/master/bpm/current", bpm);
+        }
+        if let Some(bpm) = self.master_state.original_bpm {
+            self.send_float("/master/bpm/original", bpm);
+        }
+        if let Some(beat) = self.master_state.beat {
+            for subdivision in &self.message_toggles.beat_master_subdivs {
+                self.send_float(
+                    &format!("/master/beat/subdiv/{subdivision}"),
+                    (beat % subdivision) / subdivision,
+                );
             }
+        }
+        if self.message_toggles.time_master {
+            if let Some(time) = self.master_state.time {
+                self.send_float("/master/time", time);
+            }
+        }
+        if let Some(track) = &self.master_state.track {
+            self.send_string("/master/track/title", &track.title);
+            self.send_string("/master/track/artist", &track.artist);
+            self.send_string("/master/track/album", &track.album);
+        }
+        if self.message_toggles.phrase_master {
+            if let Some(phrase) = &self.master_state.phrase {
+                self.output_phrase("/master/phrase/current", phrase);
+            }
+            if let Some(phrase) = &self.master_state.next_phrase {
+                self.output_phrase("/master/phrase/next", phrase);
+            }
+            if let Some(beats) = self.master_state.next_phrase_in {
+                self.send_float("/master/phrase/countin", beats as f32);
+            }
+        }
     }
 
     fn phrase_changed_master(&mut self, phrase: &str) {
-        if self.message_toggles.phrase_master{
+        self.master_state.phrase = Some(phrase.to_string());
+        if self.message_toggles.phrase_master {
             self.output_phrase("/master/phrase/current", phrase);
         }
     }
 
     fn next_phrase_changed_master(&mut self, phrase: &str) {
-        if self.message_toggles.phrase_master{
+        self.master_state.next_phrase = Some(phrase.to_string());
+        if self.message_toggles.phrase_master {
             self.output_phrase("/master/phrase/next", phrase);
         }
     }
 
     fn next_phrase_in_master(&mut self, beats: i32) {
-        if self.message_toggles.phrase_master{
+        self.master_state.next_phrase_in = Some(beats);
+        if self.message_toggles.phrase_master {
             self.send_float("/master/phrase/countin", beats as f32);
         }
     }
@@ -331,7 +437,7 @@ impl OutputModule for Osc {
 }
 
 impl Osc{
-    fn output_phrase(&mut self, addr: &str, phrase: &str){
+    fn output_phrase(&self, addr: &str, phrase: &str){
         match self.message_toggles.phrase_output_format {
             OutputFormat::String => self.send_string(addr, phrase),
             OutputFormat::Int => self.send_int(addr, PhraseParser::phrase_name_to_index(phrase)),

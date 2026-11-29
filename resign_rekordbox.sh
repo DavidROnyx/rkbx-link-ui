@@ -12,11 +12,13 @@ echo ""
 echo "WARNING: Rekordbox will no longer be notarized by Apple after this."
 echo "         You may get security warnings when launching it."
 echo ""
-read -p "Continue? (y/n) " -n 1 -r
-echo
-if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-    echo "Cancelled."
-    exit 1
+if [[ "${1:-}" != "--non-interactive" ]]; then
+    read -p "Continue? (y/n) " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        echo "Cancelled."
+        exit 1
+    fi
 fi
 
 echo ""
