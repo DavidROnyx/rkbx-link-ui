@@ -2597,6 +2597,14 @@ fn handle_macos_utility_command() -> bool {
 }
 
 fn update_routine(license: &str, repo: &str, logger: ScopedLogger, update_offsets: bool, is_yes_to_all: bool) {
+    // The native macOS bundle is self-contained and ships its validated offset
+    // file. Respect app.auto_update before making any network request; the old
+    // upstream order fetched version_exe even when updates were disabled.
+    if !update_offsets {
+        logger.info("Auto update disabled, skipping remote update checks");
+        return;
+    }
+
     logger.info("Checking for updates...");
     // Exe update
     let new_exe_version = match get_git_file_http("version_exe", repo) {
@@ -2620,11 +2628,6 @@ fn update_routine(license: &str, repo: &str, logger: ScopedLogger, update_offset
         logger.warn("Update the program to get the latest offset updates");
         logger.warn("https://github.com/DavidROnyx/rkbx-link-ui/releases/latest");
         logger.warn("");
-        return;
-    }
-
-    if !update_offsets {
-        logger.info("Auto update disabled, skipping offset update check");
         return;
     }
 
