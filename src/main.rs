@@ -24,9 +24,9 @@ const LICENSE_SERVER: &str = "localhost:4000";
 const LICENSE_SERVER: &str = "3gg.se:4000";
 
 #[cfg(feature = "dev")]
-const REPO: &str = "grufkork/rkbx_link/rewrite";
+const REPO: &str = "DavidROnyx/rkbx-link-ui/refs/heads/main";
 #[cfg(not(feature = "dev"))]
-const REPO: &str = "grufkork/rkbx_link/refs/heads/master";
+const REPO: &str = "DavidROnyx/rkbx-link-ui/refs/heads/main";
 
 #[cfg(target_os = "windows")]
 const OFFSETS_PATH: &str = "./data/offsets";
@@ -42,11 +42,10 @@ fn main() {
     println!();
     println!("======================================================================");
     println!();
-    println!("Rekordbox Link v{VERSION}");
-    println!("Updates          https://github.com/grufkork/rkbx_link/releases/latest");
-    println!("Get a license    https://3gg.se/products/rkbx_link");
-    println!("Repo and docs    https://github.com/grufkork/rkbx_link");
-    println!("Missing a feature? Spotted a bug? Just shoot me a message!");
+    println!("RKBX Link UI v{VERSION}");
+    println!("Updates          https://github.com/DavidROnyx/rkbx-link-ui/releases/latest");
+    println!("Repo and docs    https://github.com/DavidROnyx/rkbx-link-ui");
+    println!("Based on grufkork/rkbx_link; not affiliated with AlphaTheta or Pioneer DJ.");
     println!();
     println!("======================================================================");
     println!();
@@ -2619,7 +2618,7 @@ fn update_routine(license: &str, repo: &str, logger: ScopedLogger, update_offset
             "   !! An executable update available is available: v{new_exe_version} !!"
         ));
         logger.warn("Update the program to get the latest offset updates");
-        logger.warn("https://github.com/grufkork/rkbx_link/releases/latest");
+        logger.warn("https://github.com/DavidROnyx/rkbx-link-ui/releases/latest");
         logger.warn("");
         return;
     }

@@ -1,11 +1,30 @@
 import SwiftUI
 import AppKit
+import Darwin
 
 struct ConfigEntry: Identifiable, Hashable {
     let id: String
     var key: String
     var value: String
     var section: String
+}
+
+struct LocalNetworkAddress: Identifiable, Hashable {
+    let interfaceName: String
+    let address: String
+    var id: String { "\(interfaceName)-\(address)" }
+}
+
+struct OSCDestinationDraft: Identifiable, Hashable {
+    let id: UUID
+    var address: String
+    var port: String
+
+    init(id: UUID = UUID(), address: String, port: String) {
+        self.id = id
+        self.address = address
+        self.port = port
+    }
 }
 
 struct OSCEvent: Identifiable {
@@ -113,6 +132,11 @@ final class AppModel: ObservableObject {
     @Published var configEntries: [ConfigEntry] = []
     @Published var status = "Stopped"
     @Published var configError: String?
+    @Published var localNetworkAddresses: [LocalNetworkAddress] = []
+    @Published var selectedOSCSourceAddress = ""
+    @Published var oscSourcePort = "4450"
+    @Published var oscDestinations: [OSCDestinationDraft] = []
+    @Published var networkConfigurationMessage: String?
     @Published var rekordboxPath: String?
     @Published var rekordboxVersion: String?
     @Published var isRekordboxVersionSupported = false
@@ -224,6 +248,18 @@ final class AppModel: ObservableObject {
         hasAnchoredTrackInfoPointerList ? Self.pointerCount(in: trackInfoPointerListPath) : 0
     }
 
+    var hasUnsavedNetworkConfiguration: Bool {
+        selectedOSCSourceAddress.trimmingCharacters(in: .whitespacesAndNewlines) != savedNetworkSourceAddress
+            || oscSourcePort.trimmingCharacters(in: .whitespacesAndNewlines) != savedNetworkSourcePort
+            || normalizedNetworkDestinations != savedNetworkDestinations
+    }
+
+    private var normalizedNetworkDestinations: [String] {
+        oscDestinations.map {
+            "\($0.address.trimmingCharacters(in: .whitespacesAndNewlines)):\($0.port.trimmingCharacters(in: .whitespacesAndNewlines))"
+        }
+    }
+
     let projectDirectory: URL
     let configURL: URL
     private var process: Process?
@@ -233,6 +269,9 @@ final class AppModel: ObservableObject {
     private var pointerMonitorProcess: Process?
     private var pointerMonitorRemainder = ""
     private var stdoutRemainder = ""
+    private var savedNetworkSourceAddress = ""
+    private var savedNetworkSourcePort = ""
+    private var savedNetworkDestinations: [String] = []
     private var rawConfig = ""
     private var deck1CandidateAddresses = Set<String>()
     private var deck2CandidateAddresses = Set<String>()
@@ -258,13 +297,15 @@ final class AppModel: ObservableObject {
             rustPointerPathCount = Self.pointerCount(in: rustPointerListPath)
         }
         loadConfig()
+        refreshLocalNetworkAddresses()
+        loadNetworkConfiguration()
         refreshRekordboxStatus()
         restoreCalibrationState()
     }
 
     private var calibrationStateURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Rkbx Link", isDirectory: true)
+            .appendingPathComponent("RKBX Link UI", isDirectory: true)
             .appendingPathComponent("calibration-state.json")
     }
 
@@ -513,7 +554,8 @@ final class AppModel: ObservableObject {
     static func locateProjectDirectory() -> URL {
         let fm = FileManager.default
         var candidates: [URL] = []
-        if let configured = ProcessInfo.processInfo.environment["RKBX_LINK_HOME"] {
+        if let configured = ProcessInfo.processInfo.environment["RKBX_LINK_UI_HOME"] ??
+            ProcessInfo.processInfo.environment["RKBX_LINK_HOME"] {
             candidates.append(URL(fileURLWithPath: configured))
         }
         candidates.append(URL(fileURLWithPath: fm.currentDirectoryPath))
@@ -525,7 +567,8 @@ final class AppModel: ObservableObject {
         if let developmentDirectory = candidates.first(where: {
             fm.fileExists(atPath: $0.appendingPathComponent("Cargo.toml").path) ||
             (fm.fileExists(atPath: $0.appendingPathComponent("config").path) &&
-             fm.isExecutableFile(atPath: $0.appendingPathComponent("rkbx_link").path))
+             (fm.isExecutableFile(atPath: $0.appendingPathComponent("rkbx-link-ui").path) ||
+              fm.isExecutableFile(atPath: $0.appendingPathComponent("rkbx_link").path)))
         }) {
             return developmentDirectory
         }
@@ -535,23 +578,27 @@ final class AppModel: ObservableObject {
         if let resources = Bundle.main.resourceURL {
             let packagedEngine = resources.appendingPathComponent("engine")
             let supportRoot = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            let runtime = supportRoot.appendingPathComponent("Rkbx Link", isDirectory: true)
+            let runtime = supportRoot.appendingPathComponent("RKBX Link UI", isDirectory: true)
+            let legacyRuntime = supportRoot.appendingPathComponent("Rkbx Link", isDirectory: true)
             do {
+                if !fm.fileExists(atPath: runtime.path), fm.fileExists(atPath: legacyRuntime.path) {
+                    try fm.copyItem(at: legacyRuntime, to: runtime)
+                }
                 try fm.createDirectory(at: runtime, withIntermediateDirectories: true)
-                for relativePath in ["rkbx_link", "config", "data/offsets-macos"] {
+                for relativePath in ["rkbx-link-ui", "config", "data/offsets-macos"] {
                     let source = packagedEngine.appendingPathComponent(relativePath)
                     let destination = runtime.appendingPathComponent(relativePath)
                     try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if relativePath == "rkbx_link" && fm.fileExists(atPath: destination.path) {
+                    if relativePath == "rkbx-link-ui" && fm.fileExists(atPath: destination.path) {
                         try fm.removeItem(at: destination)
                     }
-                    if relativePath == "rkbx_link" || !fm.fileExists(atPath: destination.path) {
+                    if relativePath == "rkbx-link-ui" || !fm.fileExists(atPath: destination.path) {
                         try fm.copyItem(at: source, to: destination)
                     }
                 }
                 return runtime
             } catch {
-                NSLog("Unable to prepare rkbx_link runtime: %@", error.localizedDescription)
+                NSLog("Unable to prepare RKBX Link UI runtime: %@", error.localizedDescription)
             }
         }
         return URL(fileURLWithPath: fm.currentDirectoryPath)
@@ -578,9 +625,133 @@ final class AppModel: ObservableObject {
             }
             configEntries = parsed
             configError = nil
+            loadNetworkConfiguration()
         } catch {
             configError = "Unable to read \(configURL.path): \(error.localizedDescription)"
         }
+    }
+
+    func refreshLocalNetworkAddresses() {
+        var addresses = [LocalNetworkAddress(interfaceName: "Loopback", address: "127.0.0.1")]
+        var interfaces: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&interfaces) == 0, let first = interfaces {
+            defer { freeifaddrs(interfaces) }
+            for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
+                let interface = pointer.pointee
+                guard let socketAddress = interface.ifa_addr,
+                      socketAddress.pointee.sa_family == UInt8(AF_INET) else { continue }
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let result = getnameinfo(
+                    socketAddress,
+                    socklen_t(socketAddress.pointee.sa_len),
+                    &host,
+                    socklen_t(host.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                )
+                guard result == 0 else { continue }
+                let address = String(cString: host)
+                guard address != "127.0.0.1", address != "0.0.0.0" else { continue }
+                let name = String(cString: interface.ifa_name)
+                addresses.append(LocalNetworkAddress(interfaceName: name, address: address))
+            }
+        }
+        localNetworkAddresses = Array(Dictionary(addresses.map { ($0.address, $0) }, uniquingKeysWith: { first, _ in first }).values).sorted {
+            if $0.address == "127.0.0.1" { return true }
+            if $1.address == "127.0.0.1" { return false }
+            return ($0.interfaceName, $0.address) < ($1.interfaceName, $1.address)
+        }
+        if selectedOSCSourceAddress.isEmpty {
+            selectedOSCSourceAddress = localNetworkAddresses.first?.address ?? "127.0.0.1"
+        }
+    }
+
+    func loadNetworkConfiguration() {
+        guard !configEntries.isEmpty else { return }
+        if let source = configEntries.first(where: { $0.key == "osc.source" })?.value,
+           let parsed = Self.splitSocketAddress(source) {
+            selectedOSCSourceAddress = parsed.address
+            oscSourcePort = parsed.port
+        }
+        if let destinations = configEntries.first(where: { $0.key == "osc.destination" })?.value {
+            oscDestinations = destinations.split(separator: ",").compactMap {
+                guard let parsed = Self.splitSocketAddress(String($0).trimmingCharacters(in: .whitespaces)) else { return nil }
+                return OSCDestinationDraft(address: parsed.address, port: parsed.port)
+            }
+        }
+        if oscDestinations.isEmpty {
+            oscDestinations = [OSCDestinationDraft(address: "127.0.0.1", port: "4460")]
+        }
+        rememberSavedNetworkConfiguration()
+    }
+
+    func addOSCDestination() {
+        oscDestinations.append(OSCDestinationDraft(address: "127.0.0.1", port: "4460"))
+    }
+
+    func removeOSCDestination(id: UUID) {
+        guard oscDestinations.count > 1 else { return }
+        oscDestinations.removeAll { $0.id == id }
+    }
+
+    func saveNetworkConfiguration() {
+        networkConfigurationMessage = nil
+        guard Self.validIPv4(selectedOSCSourceAddress) else {
+            networkConfigurationMessage = "Select a local source address."
+            return
+        }
+        guard Self.validPort(oscSourcePort) else {
+            networkConfigurationMessage = "The source port must be between 1 and 65535."
+            return
+        }
+        guard !oscDestinations.isEmpty,
+              oscDestinations.allSatisfy({ Self.validIPv4($0.address) && Self.validPort($0.port) }) else {
+            networkConfigurationMessage = "Every destination needs a valid IPv4 address and port."
+            return
+        }
+        upsertConfigValue("\(selectedOSCSourceAddress):\(oscSourcePort)", key: "osc.source", section: "Open Sound Control")
+        let destinationValue = oscDestinations
+            .map { "\($0.address):\($0.port)" }
+            .joined(separator: ",")
+        upsertConfigValue(destinationValue, key: "osc.destination", section: "Open Sound Control")
+        saveConfig()
+        if configError == nil {
+            rememberSavedNetworkConfiguration()
+            networkConfigurationMessage = "Network configuration saved to \(configURL.path)."
+        }
+    }
+
+    private func rememberSavedNetworkConfiguration() {
+        savedNetworkSourceAddress = selectedOSCSourceAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        savedNetworkSourcePort = oscSourcePort.trimmingCharacters(in: .whitespacesAndNewlines)
+        savedNetworkDestinations = normalizedNetworkDestinations
+    }
+
+    private func upsertConfigValue(_ value: String, key: String, section: String) {
+        if let index = configEntries.firstIndex(where: { $0.key == key }) {
+            configEntries[index].value = value
+        } else {
+            configEntries.append(ConfigEntry(id: key, key: key, value: value, section: section))
+        }
+    }
+
+    private static func splitSocketAddress(_ value: String) -> (address: String, port: String)? {
+        guard let separator = value.lastIndex(of: ":") else { return nil }
+        let address = String(value[..<separator])
+        let port = String(value[value.index(after: separator)...])
+        guard !address.isEmpty, validPort(port) else { return nil }
+        return (address, port)
+    }
+
+    private static func validPort(_ value: String) -> Bool {
+        guard let port = Int(value) else { return false }
+        return (1...65535).contains(port)
+    }
+
+    private static func validIPv4(_ value: String) -> Bool {
+        var address = in_addr()
+        return value.withCString { inet_pton(AF_INET, $0, &address) } == 1
     }
 
     func saveConfig() {
@@ -638,7 +809,9 @@ final class AppModel: ObservableObject {
 
     func start() {
         guard !isRunning else { return }
-        refreshRekordboxStatus()
+        // The Overview already keeps this status current. Running the full
+        // codesign/task-access probe here blocks AppKit long enough to show
+        // the macOS busy cursor before the engine process starts.
         if rekordboxVersion != nil && !isRekordboxVersionSupported {
             status = "Unsupported Rekordbox version"
             appendLog("[Interface] No memory offsets are available for Rekordbox \(rekordboxVersion ?? "unknown")")
@@ -940,7 +1113,7 @@ final class AppModel: ObservableObject {
 
     private var pointerListsDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Rkbx Link", isDirectory: true)
+            .appendingPathComponent("RKBX Link UI", isDirectory: true)
             .appendingPathComponent("Pointer Lists", isDirectory: true)
     }
 
@@ -1204,11 +1377,33 @@ final class AppModel: ObservableObject {
             self.masterIndexPointerRescanCount += 1
             if let best = result.components(separatedBy: .newlines).last(where: { $0.hasPrefix("RKBX_U8_BEST_PATH\t") }) {
                 let path = best.replacingOccurrences(of: "RKBX_U8_BEST_PATH\tPATH\t", with: "")
-                if self.masterIndexPointerRescanCount >= 1 { self.masterIndexStablePointerPath = path }
+                if self.masterIndexPointerRescanCount >= 1 {
+                    let pathChanged = self.masterIndexStablePointerPath != path
+                    self.masterIndexStablePointerPath = path
+                    if pathChanged {
+                        self.replaceMasterIndexTemplateWithPendingPath(path)
+                    }
+                }
             }
             self.scannerMessage = "Master Deck Index rescan \(self.masterIndexPointerRescanCount) retained \(self.masterIndexPointerPathCount) complete path(s)."
             self.saveCalibrationState()
         }
+    }
+
+    private func replaceMasterIndexTemplateWithPendingPath(_ path: String) {
+        guard let parsed = parsedPointerPath(path) else { return }
+        let normalizedPath = "\(parsed.root.replacingOccurrences(of: "root+0x", with: "")) \(parsed.offsets)"
+        templateFields.removeAll { $0.field == "master_index" && $0.deck == 0 }
+        templateFields.append(OffsetTemplateField(
+            field: "master_index",
+            deck: 0,
+            path: normalizedPath,
+            address: "",
+            value: "Pending live refresh",
+            candidate: false
+        ))
+        confirmedTemplateFieldIDs.remove("master_index-0")
+        generatedOffsetsEntry = ""
     }
 
     func rescanMasterPointerList(valueText: String, toleranceText: String) {
@@ -1463,11 +1658,13 @@ final class AppModel: ObservableObject {
     func refreshDiscoveredLiveValues() {
         guard !isValidatingTemplate, let version = rekordboxVersion else { return }
         func path(_ field: String, _ deck: Int) -> String? {
-            if let stored = templateFields.first(where: { $0.field == field && $0.deck == deck })?.path {
-                return stored
-            }
+            // A newly restart-validated Master Index path must supersede the
+            // stale Step 7 row produced by an earlier scan.
             if field == "master_index", deck == 0, let parsed = parsedPointerPath(masterIndexStablePointerPath) {
                 return "\(parsed.root.replacingOccurrences(of: "root+0x", with: "")) \(parsed.offsets)"
+            }
+            if let stored = templateFields.first(where: { $0.field == field && $0.deck == deck })?.path {
+                return stored
             }
             guard (field == "current_bpm" || field == "sample_position"), (1...4).contains(deck) else { return nil }
             let fields = selectedCommonDeckPath.components(separatedBy: "\t")
@@ -2067,6 +2264,18 @@ final class AppModel: ObservableObject {
         saveCalibrationState()
     }
 
+    func setAllTemplateFieldsConfirmed(_ confirmed: Bool) {
+        let candidateIDs = Set(templateFields.filter(\.candidate).map(\.id))
+        if confirmed {
+            guard templateFields.count == 17, candidateIDs.count == 17 else { return }
+            confirmedTemplateFieldIDs.formUnion(candidateIDs)
+        } else {
+            confirmedTemplateFieldIDs.subtract(candidateIDs)
+        }
+        generatedOffsetsEntry = ""
+        saveCalibrationState()
+    }
+
     func generateOffsetsEntry() {
         guard templateReadyForGeneration, let version = rekordboxVersion else {
             scannerMessage = "Generation is blocked: all 17 live fields must be plausible and explicitly confirmed."
@@ -2149,25 +2358,46 @@ final class AppModel: ObservableObject {
         }
         let versionExists = contents.components(separatedBy: .newlines)
             .contains { $0.trimmingCharacters(in: .whitespaces) == version }
-        guard !versionExists else {
-            scannerMessage = "Rekordbox \(version) already exists in the active offsets-macos file at \(offsetsURL.path)."
-            refreshRekordboxStatus()
-            return
-        }
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let backupURL = offsetsURL.deletingLastPathComponent()
             .appendingPathComponent("offsets-macos.backup-\(formatter.string(from: Date()))")
         do {
             try FileManager.default.copyItem(at: offsetsURL, to: backupURL)
-            while !contents.hasSuffix("\n\n\n") { contents += "\n" }
-            contents += generatedOffsetsEntry
+            if versionExists {
+                contents = replacingOffsetsEntry(in: contents, version: version, with: generatedOffsetsEntry)
+            } else {
+                while !contents.hasSuffix("\n\n\n") { contents += "\n" }
+                contents += generatedOffsetsEntry
+            }
             try contents.write(to: offsetsURL, atomically: true, encoding: .utf8)
-            refreshRekordboxStatus()
-            scannerMessage = "Rekordbox \(version) was installed in \(offsetsURL.path). Backup: \(backupURL.path)."
+            isRekordboxVersionSupported = true
+            scannerMessage = "Rekordbox \(version) was \(versionExists ? "updated" : "installed") in \(offsetsURL.path). Backup: \(backupURL.path)."
         } catch {
             scannerMessage = "Offsets installation failed; the active file was not intentionally replaced: \(error.localizedDescription)"
         }
+    }
+
+    private func replacingOffsetsEntry(in contents: String, version: String, with entry: String) -> String {
+        let lines = contents.components(separatedBy: .newlines)
+        guard let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == version }) else {
+            return contents
+        }
+        func isVersionHeader(_ line: String) -> Bool {
+            let parts = line.trimmingCharacters(in: .whitespaces).split(separator: ".")
+            return parts.count == 3 && parts.allSatisfy { Int($0) != nil }
+        }
+        let end = lines.indices.dropFirst(start + 1).first(where: { isVersionHeader(lines[$0]) }) ?? lines.endIndex
+        let prefix = lines[..<start].joined(separator: "\n").trimmingCharacters(in: .newlines)
+        let replacement = entry.trimmingCharacters(in: .newlines)
+        let suffix = end < lines.endIndex
+            ? lines[end...].joined(separator: "\n").trimmingCharacters(in: .newlines)
+            : ""
+        var sections = [String]()
+        if !prefix.isEmpty { sections.append(prefix) }
+        sections.append(replacement)
+        if !suffix.isEmpty { sections.append(suffix) }
+        return sections.joined(separator: "\n\n\n") + "\n\n\n"
     }
 
     func scanBlindDeckBPM(deck: Int, valueText: String, toleranceText: String, initial: Bool) {
@@ -2881,12 +3111,14 @@ final class AppModel: ObservableObject {
     }
 
     private var engineURL: URL {
-        let releaseBinary = projectDirectory.appendingPathComponent("target/release/rkbx_link")
-        let debugBinary = projectDirectory.appendingPathComponent("target/debug/rkbx_link")
-        let bundledBinary = projectDirectory.appendingPathComponent("rkbx_link")
-        return FileManager.default.isExecutableFile(atPath: bundledBinary.path)
-            ? bundledBinary
-            : (FileManager.default.isExecutableFile(atPath: releaseBinary.path) ? releaseBinary : debugBinary)
+        let releaseBinary = projectDirectory.appendingPathComponent("target/release/rkbx-link-ui")
+        let debugBinary = projectDirectory.appendingPathComponent("target/debug/rkbx-link-ui")
+        let bundledBinary = projectDirectory.appendingPathComponent("rkbx-link-ui")
+        let legacyBinary = projectDirectory.appendingPathComponent("rkbx_link")
+        if FileManager.default.isExecutableFile(atPath: bundledBinary.path) { return bundledBinary }
+        if FileManager.default.isExecutableFile(atPath: releaseBinary.path) { return releaseBinary }
+        if FileManager.default.isExecutableFile(atPath: debugBinary.path) { return debugBinary }
+        return legacyBinary
     }
 
     private func probeMemoryAccess() {
@@ -2946,7 +3178,7 @@ final class AppModel: ObservableObject {
             return
         }
         let completionURL = workingDirectory.appendingPathComponent("exit-status")
-        let terminalTitle = "Rkbx Link Re-sign \(UUID().uuidString)"
+        let terminalTitle = "RKBX Link UI Re-sign \(UUID().uuidString)"
         func shellQuote(_ value: String) -> String {
             "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
         }
@@ -2967,7 +3199,7 @@ final class AppModel: ObservableObject {
             try task.run()
             signingProcess = task
             isSigningRekordbox = true
-            signingMessage = "The original script is running in Terminal. Complete its prompts there; Rkbx Link will detect when it finishes."
+            signingMessage = "The original script is running in Terminal. Complete its prompts there; RKBX Link UI will detect when it finishes."
             scannerMessage = "Re-signing Rekordbox in Terminal. Complete the password prompt; this window will close automatically when the script finishes."
             monitorTerminalSigning(completionURL: completionURL, workingDirectory: workingDirectory, terminalTitle: terminalTitle)
         } catch {
@@ -3066,7 +3298,7 @@ struct SidebarView: View {
             Label("OSC Messages", systemImage: "wave.3.right").tag("osc")
             Label("Logs", systemImage: "text.alignleft").tag("logs")
             Label("Settings", systemImage: "gearshape").tag("settings")
-            Label("Setup Assistant", systemImage: "wand.and.stars").tag("setup")
+            Label("Memory Offset Assistant", systemImage: "wand.and.stars").tag("setup")
         }
         .safeAreaInset(edge: .bottom) {
             HStack(spacing: 8) {
@@ -3102,8 +3334,10 @@ struct ContentView: View {
 struct OverviewView: View {
     @EnvironmentObject var model: AppModel
     @Binding var selection: String?
+    @State private var isStartingEngine = false
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 22) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -3111,13 +3345,28 @@ struct OverviewView: View {
                     Text("Real-time synchronization and outputs").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(model.isRunning ? "Stop" : "Start") {
-                    model.isRunning ? model.stop() : model.start()
+                HStack(spacing: 8) {
+                    Button(model.isRunning ? "Stop" : "Start") {
+                        if model.isRunning {
+                            model.stop()
+                        } else {
+                            isStartingEngine = true
+                            DispatchQueue.main.async {
+                                model.start()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                    isStartingEngine = false
+                                }
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(model.isRunning ? .red : .accentColor)
+                    .controlSize(.large)
+                    .disabled(isStartingEngine || (!model.isRunning && model.rekordboxVersion != nil && !model.isRekordboxVersionSupported))
+                    if isStartingEngine {
+                        ProgressView().controlSize(.small).tint(.secondary)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(model.isRunning ? .red : .accentColor)
-                .controlSize(.large)
-                .disabled(!model.isRunning && model.rekordboxVersion != nil && !model.isRekordboxVersionSupported)
             }
 
             HStack(spacing: 14) {
@@ -3144,9 +3393,112 @@ struct OverviewView: View {
                 }.padding(6)
             }
 
-            Spacer()
+            networkConfiguration
         }
         .padding(28)
+        }
+    }
+
+    private var networkConfiguration: some View {
+        GroupBox("Network and OSC") {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Choose the local interface used to send OSC, then configure one or more destinations.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+
+                HStack(alignment: .top, spacing: 28) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Local source address").font(.headline)
+                        Text("The engine supports one active source interface.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(model.localNetworkAddresses) { item in
+                            Toggle(isOn: sourceSelectionBinding(item.address)) {
+                                HStack {
+                                    Text(item.address).font(.system(.body, design: .monospaced))
+                                    Text(item.interfaceName).foregroundStyle(.secondary)
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                        }
+                        if !model.selectedOSCSourceAddress.isEmpty,
+                           !model.localNetworkAddresses.contains(where: { $0.address == model.selectedOSCSourceAddress }) {
+                            Toggle(isOn: .constant(true)) {
+                                HStack {
+                                    Text(model.selectedOSCSourceAddress).font(.system(.body, design: .monospaced))
+                                    Text("Configured, currently unavailable").foregroundStyle(.orange)
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                            .disabled(true)
+                        }
+                        HStack {
+                            Text("Source port")
+                            TextField("4450", text: $model.oscSourcePort)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 100)
+                        }
+                        Button("Refresh Interfaces", action: model.refreshLocalNetworkAddresses)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Divider()
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("OSC destinations").font(.headline)
+                            Spacer()
+                            Button(action: model.addOSCDestination) {
+                                Label("Add", systemImage: "plus")
+                            }
+                        }
+                        Text("Each destination has its own IP address and port.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach($model.oscDestinations) { $destination in
+                            HStack {
+                                TextField("Destination IP", text: $destination.address)
+                                    .textFieldStyle(.roundedBorder)
+                                TextField("4460", text: $destination.port)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(width: 90)
+                                Button {
+                                    model.removeOSCDestination(id: destination.id)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.oscDestinations.count == 1)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Divider()
+                HStack {
+                    if let message = model.networkConfigurationMessage {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(message.hasPrefix("Network configuration saved") ? Color.green : Color.orange)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Button("Save Network Configuration", action: model.saveNetworkConfiguration)
+                        .buttonStyle(.borderedProminent)
+                        .tint(model.hasUnsavedNetworkConfiguration ? .accentColor : .gray)
+                        .disabled(!model.hasUnsavedNetworkConfiguration)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private func sourceSelectionBinding(_ address: String) -> Binding<Bool> {
+        Binding(
+            get: { model.selectedOSCSourceAddress == address },
+            set: { selected in
+                if selected { model.selectedOSCSourceAddress = address }
+            }
+        )
     }
 
     private var rekordboxIcon: String {
@@ -3162,7 +3514,7 @@ struct OverviewView: View {
     private var rekordboxDetail: String {
         guard model.rekordboxVersion != nil else { return "Install Rekordbox to begin." }
         if !model.isRekordboxVersionSupported {
-            return "This version has no compatible memory offsets. Use the Setup Assistant to discover and save its offsets."
+            return "This version has no compatible memory offsets. Use the Memory Offset Assistant to discover and save its offsets."
         }
         if !model.hasRekordboxMemoryAccess { return model.memoryAccessDetail }
         return "Compatible offsets and memory access are available."
@@ -3210,7 +3562,7 @@ struct SetupAssistantView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("Setup Assistant").font(.title2.bold())
+                    Text("Memory Offset Assistant").font(.title2.bold())
                     Text("Prepare Rekordbox memory access before scanning for offsets.")
                         .foregroundStyle(.secondary)
                 }
@@ -3770,7 +4122,7 @@ struct SetupAssistantView: View {
                                 .font(.caption).foregroundStyle(.orange)
                         }
                         if model.rustConfirmedLiveValueCount == 1 {
-                            Label("Now move the Rekordbox pitch to a clearly different BPM. Do not type that BPM in Rkbx Link; wait for the live memory display to change, compare it, then confirm again.", systemImage: "slider.horizontal.3")
+                            Label("Now move the Rekordbox pitch to a clearly different BPM. Do not type that BPM in RKBX Link UI; wait for the live memory display to change, compare it, then confirm again.", systemImage: "slider.horizontal.3")
                                 .font(.caption).foregroundStyle(.blue)
                         }
                     }.padding(5)
@@ -4151,6 +4503,7 @@ struct CalibrationWizardView: View {
     @AppStorage("calibrationWizard.tolerance") private var tolerance = "0.01"
     @AppStorage("calibrationWizard.masterDeckIndex") private var masterDeckIndex = 0
     @State private var activeTreatment: String?
+    @State private var operationStartedAt = Date()
     @AppStorage("calibrationWizard.firstTrackTitle") private var firstTrackTitle = ""
     @AppStorage("calibrationWizard.changedTrackTitle") private var changedTrackTitle = ""
     @State private var liveDeckTitles = Array(repeating: "", count: 4)
@@ -4634,7 +4987,7 @@ struct CalibrationWizardView: View {
 
     private var confirmationScanPanel: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Second scan — change only Deck 1 pitch and filter its retained addresses. Decks 2–4 remain unchanged and will validate the common root automatically.").font(.title3.bold())
+            Text("Second scan — first set Deck 2 as the Master deck in Rekordbox. Then change only the Deck 1 pitch and filter its retained addresses. Decks 2–4 otherwise remain unchanged and will validate the common root automatically.").font(.title3.bold())
             bpmScanRow("New Master BPM", text: $masterChangedBPM, complete: model.deck1BPMFiltered) {
                 model.scanMemory(for: masterChangedBPM, toleranceText: tolerance, deck: 1, verification: true)
             }
@@ -4895,7 +5248,6 @@ struct CalibrationWizardView: View {
             }
             if model.isScanningMemory {
                 HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
                     Text("ANLZ discovery is active").foregroundStyle(.secondary)
                     Spacer()
                     Button("Cancel ANLZ Search", role: .destructive, action: model.cancelPointerScan)
@@ -4922,6 +5274,18 @@ struct CalibrationWizardView: View {
             Text("Verify the current tracks and generate the offsets").font(.title2.bold())
             Text("Refresh reads only the paths discovered during this calibration. For ANLZ, the DAT/EXT path has no human-readable title: verification combines the current TrackInfo title on the same deck with successful DAT beatgrid and EXT phrase parsing.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle("All Confirmed", isOn: Binding(
+                get: {
+                    let ids = Set(model.templateFields.filter(\.candidate).map(\.id))
+                    return model.templateFields.count == 17
+                        && ids.count == 17
+                        && ids.isSubset(of: model.confirmedTemplateFieldIDs)
+                },
+                set: model.setAllTemplateFieldsConfirmed
+            ))
+            .toggleStyle(.checkbox)
+            .font(.headline)
+            .disabled(model.templateFields.count != 17 || !model.templateFields.allSatisfy(\.candidate) || isWorking)
             HStack {
                 activityButton("Re-read the 17 Discovered Memory Paths", id: "refresh-live-values", action: model.refreshDiscoveredLiveValues)
                 Text("\(model.confirmedTemplateFieldIDs.count) of 17 confirmed").font(.headline)
@@ -4974,11 +5338,10 @@ struct CalibrationWizardView: View {
 
     private var stageEight: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("All required paths are confirmed. Review the automatically generated entry, then save it in Rkbx Link.").font(.title3.bold())
+            Text("All required paths are confirmed. Review the automatically generated entry, then save it in RKBX Link UI.").font(.title3.bold())
             HStack {
-                Button("Save Offset", action: model.installGeneratedOffsetsFile)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large).disabled(model.generatedOffsetsEntry.isEmpty)
+                activityButton("Save Offset", id: "save-offset", disabled: model.generatedOffsetsEntry.isEmpty, action: model.installGeneratedOffsetsFile)
+                    .controlSize(.large)
                 Button("Export a Copy…", action: model.exportGeneratedOffsetsFile)
                     .controlSize(.large).disabled(model.generatedOffsetsEntry.isEmpty)
             }
@@ -5106,7 +5469,9 @@ struct CalibrationWizardView: View {
     }
 
     private func startTreatment(_ id: String, action: @escaping () -> Void) {
+        operationStartedAt = Date()
         activeTreatment = id
+        model.pointerScanProgress = ""
         // Defer the operation by one run-loop turn so SwiftUI can render the
         // activity indicator before a synchronous process launch or probe.
         DispatchQueue.main.async {
@@ -5141,16 +5506,17 @@ struct CalibrationWizardView: View {
         let button = Button {
             startTreatment(id, action: action)
         } label: {
-            HStack(spacing: 7) {
-                if activeTreatment == id {
-                    ProgressView().controlSize(.small)
-                }
-                Text(title)
-            }
+            Text(title)
         }
         .disabled(disabled || isWorking || activeTreatment != nil)
-        if prominent { button.buttonStyle(.borderedProminent) }
-        else { button.buttonStyle(.bordered) }
+        .opacity((disabled || (activeTreatment != nil && activeTreatment != id)) ? 0.45 : 1)
+        HStack(spacing: 8) {
+            if prominent { button.buttonStyle(.borderedProminent) }
+            else { button.buttonStyle(.bordered) }
+            if activeTreatment == id {
+                ProgressView().controlSize(.small).tint(.secondary)
+            }
+        }
     }
 
     private func bpmScanRow(_ title: String, text: Binding<String>, complete: Bool, action: @escaping () -> Void) -> some View {
@@ -5187,20 +5553,119 @@ struct CalibrationWizardView: View {
 
     private var workingOverlay: some View {
         ZStack {
-            Color.black.opacity(0.25).ignoresSafeArea()
-            VStack(spacing: 18) {
-                ProgressView().controlSize(.large)
-                Text("Operation in progress").font(.title2.bold())
-                Text(model.isSigningRekordbox
-                     ? (model.signingMessage ?? "Re-signing Rekordbox in Terminal…")
-                     : (model.scannerMessage.isEmpty ? "Please wait…" : model.scannerMessage))
-                    .font(.body).multilineTextAlignment(.center).frame(maxWidth: 520)
+            Color.black.opacity(0.18).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(operationProgress.title).font(.headline)
+                }
+                Text(operationProgress.message)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let fraction = operationProgress.fraction {
+                    ProgressView(value: fraction)
+                } else {
+                    ProgressView()
+                }
+                if !operationProgress.rows.isEmpty {
+                    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 5) {
+                        ForEach(operationProgress.rows, id: \.0) { row in
+                            GridRow {
+                                Text(row.0).foregroundStyle(.secondary)
+                                Text(row.1).font(.system(.callout, design: .monospaced).bold())
+                            }
+                        }
+                    }
+                }
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text("Elapsed: \(max(0, Int(context.date.timeIntervalSince(operationStartedAt)))) s")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
-            .padding(36)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-            .overlay { RoundedRectangle(cornerRadius: 18).stroke(Color.accentColor, lineWidth: 2) }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 18)
+            .frame(width: 420)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlay { RoundedRectangle(cornerRadius: 14).stroke(Color.accentColor.opacity(0.7), lineWidth: 1) }
             .shadow(radius: 20)
         }
+    }
+
+    private struct OperationProgress {
+        let title: String
+        let message: String
+        let fraction: Double?
+        let rows: [(String, String)]
+    }
+
+    private var operationProgress: OperationProgress {
+        if model.isSigningRekordbox {
+            return OperationProgress(
+                title: "Re-signing Rekordbox",
+                message: model.signingMessage ?? "Complete the authorization request in Terminal.",
+                fraction: nil,
+                rows: []
+            )
+        }
+
+        let lines = model.pointerScanProgress.components(separatedBy: .newlines).reversed()
+        if let line = lines.first(where: { $0.hasPrefix("RKBX_POINTER_STAGE\t") }) {
+            let values = progressFields(line)
+            let depth = Int(values["depth"] ?? "")
+            return OperationProgress(
+                title: "Building the complete pointer list",
+                message: "The pointer scanner is following every documented path and writing the complete list.",
+                fraction: depth.map { min(1, Double($0) / 4.0) },
+                rows: [
+                    ("Level", depth.map { "\($0) / 4" } ?? "—"),
+                    ("Targets", values["targets"] ?? "—"),
+                    ("References", values["references"] ?? "—")
+                ]
+            )
+        }
+        if let line = lines.first(where: { $0.hasPrefix("RKBX_TRACKINFO_FORWARD_STAGE\t") }) {
+            let values = progressFields(line)
+            let depth = Int(values["depth"] ?? "")
+            return OperationProgress(
+                title: "Discovering TrackInfo paths",
+                message: "Searching outward from the validated Deck 1 structure.",
+                fraction: depth.map { min(1, Double($0) / 5.0) },
+                rows: [
+                    ("Depth", depth.map { "\($0) / 5" } ?? "—"),
+                    ("Branches queued", values["states"] ?? "—"),
+                    ("Candidates", values["deck1_candidates"] ?? "—")
+                ]
+            )
+        }
+        if let line = lines.first(where: { $0.hasPrefix("RKBX_ANCHORED_STAGE\t") }) {
+            let values = progressFields(line)
+            return OperationProgress(
+                title: "Anchoring memory paths",
+                message: "Testing reverse references against the confirmed live deck object.",
+                fraction: nil,
+                rows: [
+                    ("Depth", values["depth"] ?? "—"),
+                    ("Targets", values["targets"] ?? "—"),
+                    ("States", values["states"] ?? "—"),
+                    ("Anchored", values["anchored"] ?? "—")
+                ]
+            )
+        }
+        return OperationProgress(
+            title: "Operation in progress",
+            message: model.scannerMessage.isEmpty ? "Please wait while Rekordbox memory is being processed." : model.scannerMessage,
+            fraction: nil,
+            rows: []
+        )
+    }
+
+    private func progressFields(_ line: String) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: line.split(separator: "\t").dropFirst().compactMap { field in
+            guard let separator = field.firstIndex(of: "=") else { return nil }
+            return (String(field[..<separator]), String(field[field.index(after: separator)...]))
+        })
     }
 }
 

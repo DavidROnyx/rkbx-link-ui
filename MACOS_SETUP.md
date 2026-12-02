@@ -1,4 +1,4 @@
-# macOS Setup for rkbx_link
+# macOS Setup for RKBX Link UI
 
 ## Configuration
 
@@ -22,7 +22,7 @@ What This Does
 
 After re-signing:
 - `task_for_pid()` succeeds
-- Memory reading works with `sudo ./rkbx_link`
+- Memory reading works with `sudo ./rkbx-link-ui`
 - All SIP protections remain active
 
 This is a one-time command and will persist after reboots.
@@ -36,13 +36,13 @@ bounded, read-only search for aligned `f32` values. Rekordbox detection is
 available without opening the UI:
 
 ```sh
-target/debug/rkbx_link --probe-rekordbox
+target/debug/rkbx-link-ui --probe-rekordbox
 ```
 
 An explicit development-only float scan can be launched with:
 
 ```sh
-target/debug/rkbx_link --scan-f32 128.0 0.01 1000
+target/debug/rkbx-link-ui --scan-f32 128.0 0.01 1000
 ```
 
 The arguments are the target value, tolerance and maximum number of results.
@@ -51,7 +51,7 @@ same Rust primitive as the first narrowing stage before its on-disk pointer scan
 
 ### In-application pointer workflow
 
-The native Setup Assistant and Rust engine reproduce the master-tempo procedure
+The native Memory Offset Assistant and Rust engine reproduce the master-tempo procedure
 documented by `2ndwest/putzbox_link` and Cheat Engine. Cheat Engine itself is
 not required:
 

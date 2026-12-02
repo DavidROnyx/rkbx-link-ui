@@ -1,4 +1,4 @@
-# rkbx_link configuration
+# RKBX Link UI configuration
 # Check the readme for more details.
 
 
@@ -110,4 +110,4 @@ sacn.start_channel 1
 # sACN transmission mode: multicast or unicast
 sacn.mode multicast
 # Source name for sACN packets
-sacn.source_name rkbx_link
+sacn.source_name RKBX Link UI

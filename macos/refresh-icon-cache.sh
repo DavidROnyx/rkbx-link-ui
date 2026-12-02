@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="${0:A:h}"
 PROJECT_DIR="${SCRIPT_DIR:h}"
-APP_DIR="${1:-$PROJECT_DIR/dist/Rkbx Link.app}"
+APP_DIR="${1:-$PROJECT_DIR/dist/RKBX Link UI.app}"
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 if [[ ! -d "$APP_DIR" ]]; then

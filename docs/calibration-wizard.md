@@ -107,7 +107,7 @@ Display all 17 required results continuously. Refresh them from live memory, let
 
 Generate only when all 17 required fields have discovery evidence and live validation. Show the exact entry and provide two distinct actions:
 
-- **Install in Rkbx Link**: create a timestamped backup, append the version to the active `data/offsets-macos` file used by the running application, then refresh version support.
+- **Save Offset**: create a timestamped backup, write or replace the version in the active `data/offsets-macos` file used by RKBX Link UI, then refresh version support.
 - **Export a Copy**: write a complete file to a user-selected location without activating it.
 
 Never present an exported copy as an installed/supported version.

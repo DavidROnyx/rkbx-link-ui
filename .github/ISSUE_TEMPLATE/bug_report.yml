@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a reproducible problem in RKBX Link UI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This project is maintained on a best-effort basis. Remove license keys, private addresses and personal track metadata from logs.
+  - type: input
+    id: version
+    attributes:
+      label: RKBX Link UI version
+      placeholder: Release, tag, or commit
+    validations:
+      required: true
+  - type: input
+    id: rekordbox
+    attributes:
+      label: Rekordbox version
+      placeholder: 7.x.x
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS and Mac model
+      placeholder: macOS version and Apple Silicon model
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Provide the smallest repeatable sequence.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior and sanitized logs
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed credentials, license keys, private addresses, and personal metadata.
+          required: true

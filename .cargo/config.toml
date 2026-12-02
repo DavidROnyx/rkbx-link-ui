@@ -1,4 +1,4 @@
-# Cargo build configuration for rkbx_link
+# Cargo build configuration for RKBX Link UI
 
 # macOS build fix: Set deployment target to resolve C++ header compilation issues
 # This prevents cmake from targeting non-existent macOS versions (e.g., 26.1)

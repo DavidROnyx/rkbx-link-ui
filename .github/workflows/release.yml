@@ -16,15 +16,15 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact_name: rkbx_link_win
-            executable_path: target/release/rkbx_link.exe
+            artifact_name: rkbx-link-ui-windows
+            executable_path: target/release/rkbx-link-ui.exe
             offsets_path: data/offsets
-            asset_name: rkbx_link_win.zip
+            asset_name: rkbx-link-ui-windows.zip
           - os: macos-latest
-            artifact_name: rkbx_link_macos
-            executable_path: target/release/rkbx_link
+            artifact_name: rkbx-link-ui-macos
+            executable_path: target/release/rkbx-link-ui
             offsets_path: data/offsets-macos
-            asset_name: rkbx_link_mac.tar.gz
+            asset_name: rkbx-link-ui-macos.tar.gz
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -38,6 +38,10 @@ jobs:
       - name: Build release
         run: cargo build --release
 
+      - name: Build native macOS application
+        if: matrix.os == 'macos-latest'
+        run: ./macos/build-app.sh
+
       - name: Collect release files
         shell: bash
         run: |
@@ -48,8 +52,6 @@ jobs:
           cp config dist/
           cp ${{ matrix.executable_path }} dist/
           cp ${{ matrix.offsets_path }} dist/data/
-
-
 
       - name: Upload artifact (preview)
         uses: actions/upload-artifact@v6

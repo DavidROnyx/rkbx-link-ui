@@ -1,9 +1,11 @@
 [package]
-name = "rkbx_link"
+name = "rkbx-link-ui"
 version = "1.2.0"
 edition = "2021"
-authors = ["grufkork"]
-repository = "https://github.com/grufkork/rkbx_link"
+authors = ["grufkork", "David ROGE"]
+description = "Native macOS interface and calibration assistant for RKBX Link"
+license = "GPL-3.0-only"
+repository = "https://github.com/DavidROnyx/rkbx-link-ui"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

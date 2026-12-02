@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "RkbxLinkMac",
+    name: "RkbxLinkUI",
     platforms: [.macOS(.v13)],
     products: [
         .executable(name: "RkbxLinkMac", targets: ["RkbxLinkMac"])

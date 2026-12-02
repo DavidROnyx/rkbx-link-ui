@@ -1471,7 +1471,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rkbx_link"
+name = "rkbx-link-ui"
 version = "1.2.0"
 dependencies = [
  "binrw",
