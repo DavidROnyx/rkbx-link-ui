@@ -75,6 +75,11 @@ home screen can edit and save the common OSC network settings:
 The default OSC source port is `4450`; the default destination port is `4460`.
 The Settings view exposes the remaining engine options.
 
+When `app.auto_update` is enabled, macOS checks the repository's
+`version_macos` marker and the public `data/offsets-macos` file. The historical
+Windows updater continues to use `version_exe` and its licensed offset source;
+the two platform update paths are kept separate.
+
 ## Calibration methodology
 
 Offset discovery follows the documented upstream and Cheat Engine workflow. It

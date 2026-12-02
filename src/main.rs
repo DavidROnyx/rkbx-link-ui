@@ -18,9 +18,9 @@ mod memory;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(feature = "dev")]
+#[cfg(all(feature = "dev", not(target_os = "macos")))]
 const LICENSE_SERVER: &str = "localhost:4000";
-#[cfg(not(feature = "dev"))]
+#[cfg(all(not(feature = "dev"), not(target_os = "macos")))]
 const LICENSE_SERVER: &str = "3gg.se:4000";
 
 #[cfg(feature = "dev")]
@@ -32,6 +32,11 @@ const REPO: &str = "DavidROnyx/rkbx-link-ui/refs/heads/main";
 const OFFSETS_PATH: &str = "./data/offsets";
 #[cfg(target_os = "macos")]
 const OFFSETS_PATH: &str = "./data/offsets-macos";
+
+#[cfg(target_os = "macos")]
+const APPLICATION_VERSION_FILE: &str = "version_macos";
+#[cfg(not(target_os = "macos"))]
+const APPLICATION_VERSION_FILE: &str = "version_exe";
 
 fn main() {
     #[cfg(target_os = "macos")]
@@ -2599,31 +2604,33 @@ fn handle_macos_utility_command() -> bool {
 fn update_routine(license: &str, repo: &str, logger: ScopedLogger, update_offsets: bool, is_yes_to_all: bool) {
     // The native macOS bundle is self-contained and ships its validated offset
     // file. Respect app.auto_update before making any network request; the old
-    // upstream order fetched version_exe even when updates were disabled.
+    // upstream order fetched the Windows version marker even when updates were
+    // disabled.
     if !update_offsets {
         logger.info("Auto update disabled, skipping remote update checks");
         return;
     }
 
     logger.info("Checking for updates...");
-    // Exe update
-    let new_exe_version = match get_git_file_http("version_exe", repo) {
+    // Use the platform-specific release marker: version_macos for the native
+    // macOS application and the historical version_exe marker elsewhere.
+    let new_application_version = match get_git_file_http(APPLICATION_VERSION_FILE, repo) {
         Ok(version) => version,
         Err(e) => {
             logger.err(&format!(
-                "Failed to fetch new executable version from repository: {e}"
+                "Failed to fetch the {APPLICATION_VERSION_FILE} application version from repository: {e}"
             ));
             return;
         }
     };
-    let new_exe_version = new_exe_version.trim();
+    let new_application_version = new_application_version.trim();
 
-    if new_exe_version == VERSION {
-        logger.info(&format!("Program up to date (v{new_exe_version})"));
+    if new_application_version == VERSION {
+        logger.info(&format!("Program up to date (v{new_application_version})"));
     } else {
         logger.warn(" ");
         logger.warn(&format!(
-            "   !! An executable update available is available: v{new_exe_version} !!"
+            "   !! An application update is available: v{new_application_version} !!"
         ));
         logger.warn("Update the program to get the latest offset updates");
         logger.warn("https://github.com/DavidROnyx/rkbx-link-ui/releases/latest");
@@ -2631,61 +2638,91 @@ fn update_routine(license: &str, repo: &str, logger: ScopedLogger, update_offset
         return;
     }
 
-    // Offset update
-    let Ok(new_offset_version) = get_licensed_file("version_offsets", license, &logger) else {
-        logger.err("Failed to fetch new offset version");
-        return;
-    };
-    let Ok(new_offset_version) = new_offset_version.trim().parse::<i32>() else {
-        logger.err(&format!(
-            "Failed to parse new offset version: {new_offset_version}"
-        ));
-        return;
-    };
+    #[cfg(target_os = "macos")]
+    {
+        // macOS offsets are community-maintained in this repository. Never
+        // write the licensed Windows offset payload into offsets-macos.
+        let _ = license;
+        let remote_offsets = match get_git_file_http("data/offsets-macos", repo) {
+            Ok(offsets) => offsets,
+            Err(e) => {
+                logger.err(&format!("Failed to fetch macOS offsets from repository: {e}"));
+                return;
+            }
+        };
 
-    let mut update_offsets = false;
+        if fs::read_to_string(OFFSETS_PATH).ok().as_deref() == Some(remote_offsets.as_str()) {
+            logger.info("macOS offsets are up to date");
+            return;
+        }
 
-    if Path::new(OFFSETS_PATH).exists() {
-        if Path::new("./data/version_offsets").exists() {
-            match fs::read_to_string("./data/version_offsets") {
-                Ok(version_offsets) => {
-                    if let Ok(version) = version_offsets.trim().parse::<i32>() {
-                        if version < new_offset_version {
-                            logger.info("Offset update available");
-                            update_offsets = true;
+        logger.info("A macOS offset update is available");
+        if y_n("Update macOS offsets?", is_yes_to_all) {
+            match fs::write(OFFSETS_PATH, remote_offsets) {
+                Ok(()) => logger.good("macOS offsets updated"),
+                Err(e) => logger.err(&format!("Failed to write macOS offsets: {e}")),
+            }
+        }
+        return;
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The original licensed update flow remains available for Windows.
+        let Ok(new_offset_version) = get_licensed_file("version_offsets", license, &logger) else {
+            logger.err("Failed to fetch new offset version");
+            return;
+        };
+        let Ok(new_offset_version) = new_offset_version.trim().parse::<i32>() else {
+            logger.err(&format!(
+                "Failed to parse new offset version: {new_offset_version}"
+            ));
+            return;
+        };
+
+        let mut update_offsets = false;
+
+        if Path::new(OFFSETS_PATH).exists() {
+            if Path::new("./data/version_offsets").exists() {
+                match fs::read_to_string("./data/version_offsets") {
+                    Ok(version_offsets) => {
+                        if let Ok(version) = version_offsets.trim().parse::<i32>() {
+                            if version < new_offset_version {
+                                logger.info("Offset update available");
+                                update_offsets = true;
+                            } else {
+                                logger.info(&format!("Offsets up to date (v{new_offset_version})"));
+                            }
                         } else {
-                            logger.info(&format!("Offsets up to date (v{new_offset_version})"));
+                            logger.err("Failed to parse version_offsets file");
+                            update_offsets = true;
                         }
-                    } else {
-                        logger.err("Failed to parse version_offsets file");
+                    }
+                    Err(e) => {
+                        logger.err(&format!("Failed to read version_offsets file: {e}"));
                         update_offsets = true;
                     }
                 }
-                Err(e) => {
-                    logger.err(&format!("Failed to read version_offsets file: {e}"));
-                    update_offsets = true;
-                }
+            } else {
+                logger.warn("Missing version_offsets file");
+                update_offsets = true;
             }
         } else {
-            logger.warn("Missing version_offsets file");
+            logger.warn("Missing offsets file");
             update_offsets = true;
         }
-    } else {
-        logger.warn("Missing offsets file");
-        update_offsets = true;
-    }
 
-    if update_offsets && y_n("Update offsets?", is_yes_to_all) {
-        // Offset update available
-        logger.info("Downloading offsets...");
-        match get_licensed_file("offsets", license, &logger) {
-            Ok(offsets) => {
-                std::fs::write(OFFSETS_PATH, offsets).expect("Failed to write offsets file!");
-                std::fs::write("./data/version_offsets", new_offset_version.to_string()).expect("Failed to write version_offsets file!");
-                logger.good("Offsets updated");
-            }
-            Err(e) => {
-                logger.err(&format!("Failed to fetch offsets from server: {e}"));
+        if update_offsets && y_n("Update offsets?", is_yes_to_all) {
+            logger.info("Downloading offsets...");
+            match get_licensed_file("offsets", license, &logger) {
+                Ok(offsets) => {
+                    std::fs::write(OFFSETS_PATH, offsets).expect("Failed to write offsets file!");
+                    std::fs::write("./data/version_offsets", new_offset_version.to_string()).expect("Failed to write version_offsets file!");
+                    logger.good("Offsets updated");
+                }
+                Err(e) => {
+                    logger.err(&format!("Failed to fetch offsets from server: {e}"));
+                }
             }
         }
     }
@@ -2703,6 +2740,7 @@ fn get_git_file_http(path: &str, repo: &str) -> Result<String, String> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn get_licensed_file(path: &str, license: &str, logger: &ScopedLogger) -> Result<String, String> {
     let url = format!("https://{LICENSE_SERVER}/{path}?license={license}");
     logger.debug(&format!("Fetching: {}", &url));
