@@ -5775,8 +5775,8 @@ struct SettingsView: View {
     private func label(for key: String) -> String {
         let names = [
             "app.licensekey": "License key", "app.auto_update": "Automatic updates", "app.debug": "Debug logs",
-            "keeper.rekordbox_version": "Rekordbox version", "keeper.update_rate": "Update rate (Hz)", "keeper.delay_compensation": "Delay compensation (ms)",
-            "keeper.keep_warm": "Keep decks active", "keeper.decks": "Number of decks", "osc.enabled": "Enable OSC",
+            "keeper.rekordbox_version": "Rekordbox version", "keeper.update_rate": "Master update rate (Hz)", "keeper.delay_compensation": "Delay compensation (ms)",
+            "keeper.keep_warm": "Keep decks active", "keeper.non_master_update_every_nth": "Non-Master update divisor", "keeper.decks": "Number of decks", "osc.enabled": "Enable OSC",
             "osc.source": "Source address", "osc.destination": "Destinations", "osc.send_every_nth": "Send interval", "osc.phrase_output_format": "Phrase format"
         ]
         return names[key] ?? key

@@ -167,6 +167,8 @@ pub struct BeatKeeper {
     logger: ScopedLogger,
     last_error: Option<MemoryReadError>,
     keep_warm: bool,
+    non_master_update_every_nth: u64,
+    update_counter: u64,
     decks: usize,
 
 
@@ -206,7 +208,7 @@ impl BeatKeeper {
         logger: ScopedLogger,
     ) {
         let keeper_config = config.reduce_to_namespace("keeper");
-        let update_rate = keeper_config.get_or_default("update_rate", 50);
+        let update_rate = keeper_config.get_or_default("update_rate", 50).max(1);
         let slow_update_denominator = keeper_config.get_or_default("slow_update_every_nth", 50);
 
         let mut running_modules = vec![];
@@ -247,6 +249,10 @@ impl BeatKeeper {
             last_error: None,
             track_trackers: (0..4).map(|_| TrackTracker::new()).collect(),
             keep_warm: keeper_config.get_or_default("keep_warm", true),
+            non_master_update_every_nth: keeper_config
+                .get_or_default("non_master_update_every_nth", 4)
+                .max(1),
+            update_counter: 0,
             decks: keeper_config.get_or_default("decks", 4),
             td_trackers: (0..4).map(|_| TrackingDataTracker::new()).collect(),
             master_td_tracker: TrackingDataTracker::new(),
@@ -307,6 +313,7 @@ impl BeatKeeper {
     ) -> Result<(), MemoryReadError> {
         // let masterdeck_index_changed = self.masterdeck_index.set(td.masterdeck_index as usize);
         let masterdeck_index_changed = self.masterdeck_index.set(rb.read_masterdeck_index()?);
+        self.update_counter = self.update_counter.wrapping_add(1);
         if self.masterdeck_index.value >= rb.deckcount {
             return Ok(()); // No master deck selected - rekordbox is not initialised
         }
@@ -323,7 +330,9 @@ impl BeatKeeper {
             .enumerate()
         {
             let is_master = i == self.masterdeck_index.value;
-            if is_master | self.keep_warm {
+            let update_warm_deck = self.keep_warm
+                && self.update_counter % self.non_master_update_every_nth == 0;
+            if is_master || masterdeck_index_changed || update_warm_deck {
                 let res =
                     tracker.update(rb, self.offset_samples, i);
                 let Ok(res) = res else {

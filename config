@@ -16,7 +16,7 @@ app.yes_to_all false
 # Rekordbox version to target
 keeper.rekordbox_version 7.2.20
 # How often to fetch song position in Hz
-keeper.update_rate 120
+keeper.update_rate 60
 # Every nth update, perform a slow update
 keeper.slow_update_every_nth 10
 # Delay compensation in ms
@@ -24,6 +24,9 @@ keeper.slow_update_every_nth 10
 keeper.delay_compensation 0
 # Keep track of non-master decks. Uses more CPU, but ensures SIGNIFICANTLY smoother transitions between decks
 keeper.keep_warm true
+# Read non-Master decks once every N update cycles. At 60 Hz, 4 means 15 Hz.
+# The active Master deck is always read at the full update rate.
+keeper.non_master_update_every_nth 4
 # Number of active decks
 keeper.decks 4
 

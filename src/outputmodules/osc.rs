@@ -1,4 +1,6 @@
 use rosc::{encoder::encode, OscMessage, OscPacket};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
@@ -115,6 +117,12 @@ pub struct Osc {
     /// Emit machine-readable OSC events for the native macOS front-end.
     /// Kept behind an environment variable so the CLI remains unchanged.
     gui_events: bool,
+    /// Last time a continuously changing value was exposed to SwiftUI.
+    /// This does not throttle the UDP stream itself.
+    gui_last_continuous_event: RefCell<HashMap<String, Instant>>,
+    /// Avoid flooding stdout and SwiftUI when a destination is temporarily
+    /// unreachable. UDP sends are still attempted for every packet.
+    send_error_last_reported: RefCell<HashMap<SocketAddr, Instant>>,
 }
 
 
@@ -155,14 +163,35 @@ impl Osc {
         };
         for destination in &self.destinations {
             if let Err(e) = self.socket.send_to(&packet, destination) {
-                self.logger.err(&format!(
-                    "Failed to send OSC message to {destination}: {e}"
-                ));
+                let now = Instant::now();
+                let mut last_reports = self.send_error_last_reported.borrow_mut();
+                let should_report = last_reports
+                    .get(destination)
+                    .is_none_or(|last| now.duration_since(*last) >= Duration::from_secs(2));
+                if should_report {
+                    last_reports.insert(*destination, now);
+                    self.logger.err(&format!(
+                        "Failed to send OSC message to {destination}: {e} (further errors are rate-limited)"
+                    ));
+                }
             }
         }
 
         if self.gui_events {
             if let OscPacket::Message(message) = &msg {
+                let continuous = message.addr.ends_with("/time")
+                    || message.addr.contains("/beat/subdiv/");
+                if continuous {
+                    let now = Instant::now();
+                    let mut last_events = self.gui_last_continuous_event.borrow_mut();
+                    if last_events
+                        .get(&message.addr)
+                        .is_some_and(|last| now.duration_since(*last) < Duration::from_millis(100))
+                    {
+                        return;
+                    }
+                    last_events.insert(message.addr.clone(), now);
+                }
                 let (value_type, value) = match message.args.first() {
                     Some(rosc::OscType::Float(value)) => ("float", value.to_string()),
                     Some(rosc::OscType::Int(value)) => ("int", value.to_string()),
@@ -230,6 +259,8 @@ impl Osc {
             last_master_resend: Instant::now(),
             master_state: MasterState::default(),
             gui_events: std::env::var_os("RKBX_GUI_EVENTS").is_some(),
+            gui_last_continuous_event: RefCell::new(HashMap::new()),
+            send_error_last_reported: RefCell::new(HashMap::new()),
         }))
     }
 }
